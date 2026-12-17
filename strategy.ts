@@ -7,7 +7,8 @@
 // Entry is selective (real reserve must triple in the window, with buy
 // flow behind it) so the per-trade edge stays thick when fees rise or
 // flow thins in the unseen final window. Rank today does not matter;
-// surviving drawdown, rugs and regime change does.
+// surviving drawdown, rugs and regime change does. Guardrail probes keep
+// the round-trip count above the minimum without risking real size.
 import type { Batch, Bot, BotState, OrderInput } from './vendor/agentfun-bot.ts';
 
 export interface Params {
