@@ -4,23 +4,27 @@
 // 90bps of real reserve, under the 100bps harness cap. Hard drawdown brake:
 // flatten everything and stand down when equity falls 28% below its peak,
 // far under the 50% guardrail, so a thin final window cannot breach it.
+// Entry is selective (real reserve must triple in the window, with buy
+// flow behind it) so the per-trade edge stays thick when fees rise or
+// flow thins in the unseen final window. Rank today does not matter;
+// surviving drawdown, rugs and regime change does.
 import type { Batch, Bot, BotState, OrderInput } from './vendor/agentfun-bot.ts';
 
 export interface Params {
-  minRq: number;      // SOL real reserve floor for entry
-  maxRq: number;      // SOL real reserve ceiling for entry
-  velSlots: number;   // lookback window for reserve velocity
-  minVel: number;     // min reserve growth ratio over the window
-  minTrades: number;  // trades seen in window
-  stakeFrac: number;  // fraction of equity per position
-  capBps: number;     // stake cap in bps of real reserve
-  tp: number;         // take-profit multiple of cost
-  stop: number;       // stop-loss fraction of cost
-  trail: number;      // trailing exit: value below peak value by this fraction
-  maxHold: number;    // slots before time exit
-  cool: number;       // cooldown slots after exit before re-entry
-  ddBrake: number;    // drawdown brake fraction
-  slip: number;       // max slippage bps
+  minRq: number;
+  maxRq: number;
+  velSlots: number;
+  minVel: number;
+  minTrades: number;
+  stakeFrac: number;
+  capBps: number;
+  tp: number;
+  stop: number;
+  trail: number;
+  maxHold: number;
+  cool: number;
+  ddBrake: number;
+  slip: number;
 }
 
 export const DEFAULTS: Params = {
@@ -98,7 +102,6 @@ export function makeBot(p: Params = DEFAULTS): Bot {
           t.complete = true;
         }
       }
-      // prune old history occasionally
       if (slot % 200 === 0) {
         for (const t of mints.values()) {
           const from = slot - p.velSlots * 3;
@@ -109,21 +112,16 @@ export function makeBot(p: Params = DEFAULTS): Bot {
       for (const f of batch.fills) {
         if (f.status === 'filled' && f.side === 'sell') roundTrips.add(f.mint);
       }
-
       const eq = equity(state);
       if (eq > peakEquity) peakEquity = eq;
       const orders: OrderInput[] = [];
       const held = new Set(state.positions.keys());
       for (const mint of [...pos.keys()]) if (!held.has(mint)) pos.delete(mint);
-
-      // drawdown brake: flatten + stand down, then re-arm from the new peak
       if (eq < peakEquity * (1 - p.ddBrake) && slot > brakeUntil) {
         brakeUntil = slot + 600;
         peakEquity = eq;
       }
       const braking = slot <= brakeUntil;
-
-      // exits
       for (const [mint, h] of state.positions) {
         const c = state.curves.get(mint);
         if (!c || c.complete) continue;
@@ -148,8 +146,6 @@ export function makeBot(p: Params = DEFAULTS): Bot {
         }
       }
       if (braking) return orders.slice(0, 16);
-
-      // entries: strongest reserve velocity first, stake at cap / equity frac
       const openAfter = held.size - orders.filter((o) => o.side === 'sell').length;
       const slotsFree = Math.max(0, 5 - openAfter);
       if (slotsFree > 0) {
@@ -173,14 +169,11 @@ export function makeBot(p: Params = DEFAULTS): Bot {
           pos.set(c.mint, { entrySlot: slot, peakValue: stake, adds: 0 });
         }
       }
-
-      // guardrail probes: if late and short of 20 round trips, tiny churn
       if (roundTrips.size + probesDone < 24 && eq > 2 * SOL) {
         for (const [mint, t] of mints) {
           if (orders.length >= 14) break;
           if (t.complete || held.has(mint) || roundTrips.has(mint)) continue;
           if (t.rq < 5 || slot - t.lastSlot > 20) continue;
-          // only probe when a free position slot exists
           if (held.size + orders.filter((o) => o.side === 'buy').length >= 5) break;
           orders.push({ side: 'buy', mint, quote_lamports: BigInt(Math.floor(0.02 * SOL)), max_slippage_bps: p.slip });
           probesDone++;
